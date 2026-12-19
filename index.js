@@ -47,6 +47,20 @@ const loadConfig = async () => {
 };
 
 /**
+ * Вид источника по расширению файла: "har" — записанный трафик,
+ * "openapi" — спецификация OpenAPI (yaml или json).
+ *
+ * @param {string} fileName
+ * @returns {string|null}
+ */
+const detectSourceKind = (fileName) => ({
+    ".har": "har",
+    ".yaml": "openapi",
+    ".yml": "openapi",
+    ".json": "openapi",
+}[path.extname(fileName).toLowerCase()] ?? null);
+
+/**
  * Определение имени типа по имени HAR-файла.
  *
  * Префикс имени (до "_") используется как ключ в секции `type` конфига.
@@ -129,28 +143,72 @@ const runFromHar = (harArg) => {
 };
 
 /**
- * Режим -gen: показать HAR-файлы из harDir.
- * После выбора файла — запустить полный пайплайн генерации (как при передаче .har).
+ * Режим 2: передан путь до файла OpenAPI-спецификации (.yaml, .yml, .json).
+ * Имя мока — имя файла без расширения; настройки берутся из секции `openapi`
+ * конфига. Последовательно запускаем unopenapi, create-handlers-openapi и server.
+ *
+ * @param {string} specArg — аргумент командной строки (путь или имя)
+ */
+const runFromOpenapi = (specArg) => {
+    const specPath = path.resolve(ROOT, specArg);
+
+    if (!fileExists(specPath)) {
+        console.error(`Ошибка: файл спецификации не найден: ${specPath}`);
+        process.exit(1);
+    }
+
+    const mocksName = path.basename(specPath).replace(/\.[^.]+$/, "");
+    const mocksDir = path.resolve(MOCKS_DIR, mocksName);
+
+    runNode([path.join(SRC_DIR, "unopenapi.js"), specPath, "-mocks-dir", mocksDir]);
+    runNode([path.join(SRC_DIR, "create-handlers-openapi.js"), mocksDir, "-conf", CONFIG_PATH, "-mock", mocksName]);
+    runNode([path.join(SRC_DIR, "server-all.js"), ...MOCK_DIRS]);
+};
+
+/**
+ * Запуск пайплайна генерации по виду источника (расширению файла).
+ *
+ * @param {string} sourceArg — путь до HAR-файла или OpenAPI-спецификации
+ */
+const runFromSource = (sourceArg) => {
+    const kind = detectSourceKind(sourceArg);
+
+    if (kind === "openapi") {
+        runFromOpenapi(sourceArg);
+    } else if (kind === "har") {
+        runFromHar(sourceArg);
+    } else {
+        console.error(`Ошибка: неподдерживаемое расширение файла: ${sourceArg}`);
+        console.error("Ожидается .har (записанный трафик) или .yaml/.yml/.json (OpenAPI-спецификация).\n");
+        printHelp();
+        process.exit(1);
+    }
+};
+
+/**
+ * Режим -gen: показать файлы источников из harDir (HAR и OpenAPI).
+ * После выбора файла — запустить полный пайплайн генерации.
  */
 const runGen = async () => {
     if (!fs.existsSync(SOURCE_DIR)) {
-        console.error(`Ошибка: папка HAR-файлов не найдена: ${SOURCE_DIR}`);
+        console.error(`Ошибка: папка с исходниками не найдена: ${SOURCE_DIR}`);
         process.exit(1);
     }
 
-    const harFiles = fs
+    const sourceFiles = fs
         .readdirSync(SOURCE_DIR, { withFileTypes: true })
-        .filter((entry) => entry.isFile() && entry.name.endsWith(".har"))
+        .filter((entry) => entry.isFile() && detectSourceKind(entry.name) !== null)
         .map((entry) => entry.name);
 
-    if (harFiles.length === 0) {
-        console.error(`Нет HAR-файлов в ${HAR_DIR}.`);
+    if (sourceFiles.length === 0) {
+        console.error(`Нет HAR-файлов и OpenAPI-спецификаций в ${HAR_DIR}.`);
         process.exit(1);
     }
 
-    console.log("HAR-файлы:\n");
-    harFiles.forEach((file, index) => {
-        console.log(`  ${index + 1}. ${file}`);
+    console.log("Файлы источников:\n");
+    sourceFiles.forEach((file, index) => {
+        const kind = detectSourceKind(file) === "openapi" ? "openapi" : "har";
+        console.log(`  ${index + 1}. ${file}  (${kind})`);
     });
 
     const rl = createInterface({
@@ -163,15 +221,15 @@ const runGen = async () => {
 
     const choice = Number.parseInt(answer, 10);
 
-    if (Number.isNaN(choice) || choice < 1 || choice > harFiles.length) {
+    if (Number.isNaN(choice) || choice < 1 || choice > sourceFiles.length) {
         console.error("Ошибка: неверный номер.");
         process.exit(1);
     }
 
-    const selected = harFiles[choice - 1];
-    const harPath = path.resolve(SOURCE_DIR, selected);
+    const selected = sourceFiles[choice - 1];
+    const sourcePath = path.resolve(SOURCE_DIR, selected);
 
-    runFromHar(harPath);
+    runFromSource(sourcePath);
 };
 
 /**
@@ -193,15 +251,21 @@ const printHelp = () => {
         "",
         "Опции:",
         "  -h, --help   показать эту справку и выйти",
-        "  -gen         интерактивный выбор HAR-файла из harDir (msw-har.config.js)",
-        "               и запуск полного пайплайна генерации",
-        "               (unhar-rpc → reduplicates → create-handlers-msw → server-all)",
+        "  -gen         интерактивный выбор файла из harDir (msw-har.config.js)",
+        "               и запуск полного пайплайна генерации:",
+        "               HAR   — unhar-rpc → reduplicates → create-handlers-msw → server-all",
+        "               OpenAPI — unopenapi → create-handlers-openapi → server-all",
         "",
         "Аргументы:",
         "  <файл.har>   путь до HAR-файла. Префикс имени (до \"_\") определяет тип",
         "               в секции `type` конфига msw-har.config.js.",
         "               Если тип не найден — используется type.default.",
         "               Запускается полный пайплайн генерации, затем поднимается server-all.",
+        "",
+        "  <файл.yaml|yml|json>",
+        "               путь до OpenAPI-спецификации. Имя мока — имя файла без",
+        "               расширения, настройки — секция `openapi` конфига.",
+        "               Запускается пайплайн генерации, затем поднимается server-all.",
         "",
         "Без аргументов:",
         "  Запускает единый сервер со ВСЕМИ моками из всех папок mockDir одновременно.",
@@ -210,17 +274,20 @@ const printHelp = () => {
         "",
         "Конфигурация:",
         "  Читается из msw-har.config.js (в корне проекта).",
-        "  harDir  — папка с HAR-файлами (по умолчанию ./source).",
+        "  harDir  — папка с исходниками (по умолчанию ./source).",
         "  mockDir — папка(и) для сгенерированных моков (по умолчанию ./mocks).",
         "            Можно указать массив папок: при генерации используется первая",
         "            папка, а сервер читает сгенерированные моки из всех.",
-        "  type    — секция с конфигами по имени типа.",
+        "  type    — секция с конфигами по имени типа (для HAR).",
         "            type.default используется, если тип не найден по префиксу.",
+        "  openapi — секция с настройками моков из OpenAPI-спецификаций.",
+        "            Подсекция с именем мока перекрывает openapi.default.",
         "",
         "Примеры:",
         "  node index.js -h",
         "  node index.js -gen",
         "  node index.js source/jrpc_newbie-ea.har",
+        "  node index.js source/bananza-openapi.yaml",
         "  node index.js",
     ].join("\n");
 
@@ -238,9 +305,10 @@ if (arg === "-h" || arg === "--help") {
     await runGen();
 } else if (arg === undefined) {
     runAll();
-} else if (arg.endsWith(".har")) {
-    runFromHar(arg);
+} else if (detectSourceKind(arg) !== null) {
+    runFromSource(arg);
 } else {
+    console.error(`Ошибка: неподдерживаемое расширение файла: ${arg}\n`);
     printHelp();
     process.exit(1);
 }
