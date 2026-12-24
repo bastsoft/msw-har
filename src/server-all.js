@@ -3,13 +3,30 @@ import { createMiddleware } from '@mswjs/http-middleware';
 import { pathToFileURL } from 'node:url';
 import { readdirSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { DEFAULT_PORT, resolvePort } from './server-port.js';
+
+// Аргументы командной строки: папки моков (позиционные) и флаг `-port <номер>`.
+// index.js прокидывает папки из mockDir конфига и порт из поля `port`;
+// без флага сервер слушает порт по умолчанию.
+const args = process.argv.slice(2);
+const portFlagIndex = args.indexOf('-port');
+const portArg = portFlagIndex === -1 ? DEFAULT_PORT : args[portFlagIndex + 1];
+const PORT = resolvePort(portArg);
+
+if (PORT === null) {
+    console.error(`Ошибка: флаг -port ожидает целое число от 1 до 65535, получено: ${JSON.stringify(portArg)}`);
+    process.exit(1);
+}
+
+const dirArgs = portFlagIndex === -1
+    ? args
+    : args.filter((_arg, index) => index !== portFlagIndex && index !== portFlagIndex + 1);
 
 // mockDir из конфига может быть массивом — index.js прокидывает все папки.
 // Моки собираются из всех папок; при совпадении имён приоритет у первой.
-const MOCK_DIRS = process.argv.slice(2).length > 0
-    ? process.argv.slice(2).map((dir) => resolve(dir))
+const MOCK_DIRS = dirArgs.length > 0
+    ? dirArgs.map((dir) => resolve(dir))
     : [resolve(process.cwd(), 'mocks')];
-const PORT = 3002;
 
 const missingDirs = [];
 const existingDirs = [];

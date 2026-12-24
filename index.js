@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 import { createInterface } from "node:readline/promises";
 import { normalizeMockDirs } from "./src/mock-dirs.js";
+import { DEFAULT_PORT, resolvePort } from "./src/server-port.js";
 
 const ROOT = process.cwd();
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -82,6 +83,12 @@ const detectTypeName = (harName, typeSection) => {
 
 const config = await loadConfig();
 const HAR_DIR = config.harDir || path.resolve(ROOT, "source");
+const PORT = resolvePort(config.port ?? DEFAULT_PORT);
+
+if (PORT === null) {
+    console.error(`Ошибка: поле port в ${CONFIG_PATH} должно быть целым числом от 1 до 65535, получено: ${JSON.stringify(config.port)}`);
+    process.exit(1);
+}
 
 // mockDir может быть строкой или массивом. Генерация моков идёт в первую
 // папку, сервер (server-all.js) читает моки из всех папок.
@@ -107,6 +114,14 @@ const runNode = (cmd) => {
         console.error(`\nКоманда завершилась с кодом ${result.status}`);
         process.exit(result.status ?? 1);
     }
+};
+
+/**
+ * Запуск единого сервера со всеми моками из всех папок mockDir.
+ * Порт берётся из поля `port` конфига (по умолчанию 3002).
+ */
+const runServer = () => {
+    runNode([path.join(SRC_DIR, "server-all.js"), "-port", String(PORT), ...MOCK_DIRS]);
 };
 
 /**
@@ -139,7 +154,7 @@ const runFromHar = (harArg) => {
     runNode([path.join(SRC_DIR, "unhar-rpc.js"), harPath, ...confArgs]);
     runNode([path.join(SRC_DIR, "reduplicates.js"), mocksDir, ...confArgs]);
     runNode([path.join(SRC_DIR, "create-handlers-msw.js"), mocksDir, ...confArgs]);
-    runNode([path.join(SRC_DIR, "server-all.js"), ...MOCK_DIRS]);
+    runServer();
 };
 
 /**
@@ -162,7 +177,7 @@ const runFromOpenapi = (specArg) => {
 
     runNode([path.join(SRC_DIR, "unopenapi.js"), specPath, "-mocks-dir", mocksDir]);
     runNode([path.join(SRC_DIR, "create-handlers-openapi.js"), mocksDir, "-conf", CONFIG_PATH, "-mock", mocksName]);
-    runNode([path.join(SRC_DIR, "server-all.js"), ...MOCK_DIRS]);
+    runServer();
 };
 
 /**
@@ -239,7 +254,7 @@ const runGen = async () => {
  * См. src/server-all.js.
  */
 const runAll = () => {
-    runNode([path.join(SRC_DIR, "server-all.js"), ...MOCK_DIRS]);
+    runServer();
 };
 
 /**
@@ -270,7 +285,7 @@ const printHelp = () => {
         "Без аргументов:",
         "  Запускает единый сервер со ВСЕМИ моками из всех папок mockDir одновременно.",
         "  Каждая папка доступна под префиксом /<имя-папки>/, например:",
-        "    http://localhost:3002/jrpc_newbie-ea_golden-case/rpc/v1",
+        `    http://localhost:${PORT}/jrpc_newbie-ea_golden-case/rpc/v1`,
         "",
         "Конфигурация:",
         "  Читается из msw-har.config.js (в корне проекта).",
@@ -278,6 +293,7 @@ const printHelp = () => {
         "  mockDir — папка(и) для сгенерированных моков (по умолчанию ./mocks).",
         "            Можно указать массив папок: при генерации используется первая",
         "            папка, а сервер читает сгенерированные моки из всех.",
+        "  port    — порт mock-сервера (по умолчанию 3002).",
         "  type    — секция с конфигами по имени типа (для HAR).",
         "            type.default используется, если тип не найден по префиксу.",
         "  openapi — секция с настройками моков из OpenAPI-спецификаций.",
